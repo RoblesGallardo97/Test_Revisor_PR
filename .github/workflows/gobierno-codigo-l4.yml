@@ -2,18 +2,19 @@ name: Gobierno Automático de Código (Nivel L4)
 
 on:
   pull_request:
+    branches:
+      - main
     types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
   pull-requests: write
-  models: read
 
 jobs:
   auditoria-pr:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout del código
+      - name: Checkout del repositorio
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -23,26 +24,51 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Instalar requests
+      - name: Instalar dependencias
         run: pip install requests
 
       - name: Ejecutar Auditoría IA
         id: ai_check
         continue-on-error: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           git diff origin/${{ github.base_ref }}...HEAD -- "*.java" "*.feature" > pr_diff.txt
           python .github/scripts/ai_reviewer.py pr_diff.txt .github/LINEAMIENTOS_QA.md
 
-      - name: Aprobar o Solicitar Cambios (Nivel L4 - Sin Merge Automático)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUM: ${{ github.event.pull_request.number }}
-        run: |
-          if [ "${{ steps.ai_check.outcome }}" == "success" ]; then
-            gh pr review "$PR_NUM" --approve --body-file review_output.md
-          else
-            gh pr review "$PR_NUM" --request-changes --body-file review_output.md
-            exit 1
-          fi
+      - name: Publicar Dictamen en el Pull Request
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const body = fs.existsSync('review_output.md')
+              ? fs.readFileSync('review_output.md', 'utf8')
+              : '### Error en Auditoría Automática\nNo se generó el archivo `review_output.md`.';
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body
+            });
+
+            const failed = '${{ steps.ai_check.outcome }}' === 'failure';
+            try {
+              await github.rest.pulls.createReview({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: context.issue.number,
+                event: failed ? 'REQUEST_CHANGES' : 'APPROVE',
+                body: failed
+                  ? 'Se requieren cambios según los lineamientos de QA.'
+                  : 'Código aprobado por la auditoría automática.'
+              });
+            } catch (err) {
+              core.warning(`No se pudo crear el estado de revisión formal: ${err.message}`);
+            }
+
+      - name: Verificar Estado Final
+        if: steps.ai_check.outcome == 'failure'
+        run: exit 1
