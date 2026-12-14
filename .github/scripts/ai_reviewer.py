@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 import requests
@@ -9,35 +8,48 @@ def write_output(text):
         f.write(text)
 
 
-def extract_content(response):
-    raw = response.text.strip()
-    if not raw:
-        raise ValueError(
-            f"Cuerpo vacío | HTTP {response.status_code} | URL final: {response.url} | "
-            f"Content-Type: {response.headers.get('Content-Type', 'N/A')}"
-        )
+def call_gemini_api(api_key, guidelines, pr_diff):
+    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    payload = {
+        "systemInstruction": {
+            "parts": [{"text": guidelines}]
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    {
+                        "text": (
+                            "Audita ÚNICAMENTE las líneas agregadas o modificadas en este GIT DIFF:\n"
+                            f"```diff\n{pr_diff}\n```"
+                        )
+                    }
+                ],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.0
+        },
+    }
 
-    if raw.startswith("data:"):
-        chunks = []
-        for line in raw.splitlines():
-            line = line.strip()
-            if line.startswith("data:") and line != "data: [DONE]":
-                part = json.loads(line[5:].strip())
-                delta = part.get("choices", [{}])[0].get("delta", {})
-                if delta.get("content"):
-                    chunks.append(delta["content"])
-        if chunks:
-            return "".join(chunks).strip()
+    errors = []
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        response = requests.post(url, json=payload, timeout=60)
+        print(f"Modelo: {model} | HTTP Status: {response.status_code}")
 
-    try:
+        if not response.ok:
+            errors.append(f"{model} -> HTTP {response.status_code}: {response.text[:400]}")
+            continue
+
         data = response.json()
-        return data["choices"][0]["message"]["content"].strip()
-    except Exception as parse_err:
-        raise ValueError(
-            f"No es JSON válido ({parse_err}) | HTTP {response.status_code} | "
-            f"URL final: {response.url} | Content-Type: {response.headers.get('Content-Type', 'N/A')} | "
-            f"Inicio cuerpo: {raw[:500]!r}"
-        )
+        candidates = data.get("candidates", [])
+        if candidates and candidates[0].get("content", {}).get("parts"):
+            return candidates[0]["content"]["parts"][0]["text"].strip()
+
+        errors.append(f"{model} -> Respuesta sin contenido: {response.text[:400]}")
+
+    raise RuntimeError("\n".join(errors))
 
 
 def main():
@@ -58,38 +70,11 @@ def main():
             )
             sys.exit(0)
 
-        token = os.environ.get("MODELS_TOKEN") or os.environ["GITHUB_TOKEN"]
-        url = "https://models.github.ai/inference/chat/completions"
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("Falta configurar el secreto GEMINI_API_KEY en Settings > Secrets and variables > Actions.")
 
-        payload = {
-            "model": "openai/gpt-4o-mini",
-            "temperature": 0.0,
-            "stream": False,
-            "messages": [
-                {"role": "system", "content": guidelines},
-                {
-                    "role": "user",
-                    "content": f"Audita ÚNICAMENTE las líneas agregadas o modificadas en este GIT DIFF:\n```diff\n{pr_diff}\n```",
-                },
-            ],
-        }
-
-        headers = {
-            "Accept": "application/json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "Content-Type": "application/json",
-        }
-
-        response = requests.post(url, json=payload, headers=headers, timeout=60)
-        print(f"HTTP Status: {response.status_code} | URL final: {response.url}")
-
-        if not response.ok:
-            raise RuntimeError(
-                f"HTTP {response.status_code} | URL final: {response.url} | Body: {response.text[:500]!r}"
-            )
-
-        result = extract_content(response)
+        result = call_gemini_api(api_key, guidelines, pr_diff)
         write_output(result)
 
         if "CAMBIOS REQUERIDOS" in result.upper():
