@@ -12,7 +12,10 @@ def write_output(text):
 def extract_content(response):
     raw = response.text.strip()
     if not raw:
-        raise ValueError(f"Respuesta vacía (HTTP {response.status_code}, URL: {response.url})")
+        raise ValueError(
+            f"Cuerpo vacío | HTTP {response.status_code} | URL final: {response.url} | "
+            f"Content-Type: {response.headers.get('Content-Type', 'N/A')}"
+        )
 
     if raw.startswith("data:"):
         chunks = []
@@ -30,53 +33,11 @@ def extract_content(response):
         data = response.json()
         return data["choices"][0]["message"]["content"].strip()
     except Exception as parse_err:
-        content_type = response.headers.get("Content-Type", "desconocido")
-        preview = raw[:600]
         raise ValueError(
             f"No es JSON válido ({parse_err}) | HTTP {response.status_code} | "
-            f"Content-Type: {content_type} | URL: {response.url} | Inicio cuerpo:\n{preview}"
+            f"URL final: {response.url} | Content-Type: {response.headers.get('Content-Type', 'N/A')} | "
+            f"Inicio cuerpo: {raw[:500]!r}"
         )
-
-
-def call_models_api(token, guidelines, pr_diff):
-    endpoints = [
-        ("https://models.github.ai/inference/chat/completions", "openai/gpt-4o-mini"),
-        ("https://models.inference.ai.azure.com/chat/completions", "gpt-4o-mini"),
-    ]
-    headers = {
-        "Accept": "application/json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "Content-Type": "application/json",
-    }
-    errors = []
-
-    for url, model in endpoints:
-        payload = {
-            "model": model,
-            "temperature": 0.0,
-            "stream": False,
-            "messages": [
-                {"role": "system", "content": guidelines},
-                {
-                    "role": "user",
-                    "content": f"Audita ÚNICAMENTE las líneas agregadas o modificadas en este GIT DIFF:\n```diff\n{pr_diff}\n```",
-                },
-            ],
-        }
-        response = requests.post(url, json=payload, headers=headers, timeout=60)
-        print(f"Endpoint: {url} | HTTP Status: {response.status_code}")
-
-        if not response.ok:
-            errors.append(f"{url} -> HTTP {response.status_code}: {response.text[:400]}")
-            continue
-
-        try:
-            return extract_content(response)
-        except Exception as e:
-            errors.append(str(e))
-
-    raise RuntimeError("\n\n".join(errors))
 
 
 def main():
@@ -97,8 +58,38 @@ def main():
             )
             sys.exit(0)
 
-        token = os.environ["GITHUB_TOKEN"]
-        result = call_models_api(token, guidelines, pr_diff)
+        token = os.environ.get("MODELS_TOKEN") or os.environ["GITHUB_TOKEN"]
+        url = "https://models.github.ai/inference/chat/completions"
+
+        payload = {
+            "model": "openai/gpt-4o-mini",
+            "temperature": 0.0,
+            "stream": False,
+            "messages": [
+                {"role": "system", "content": guidelines},
+                {
+                    "role": "user",
+                    "content": f"Audita ÚNICAMENTE las líneas agregadas o modificadas en este GIT DIFF:\n```diff\n{pr_diff}\n```",
+                },
+            ],
+        }
+
+        headers = {
+            "Accept": "application/json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+        }
+
+        response = requests.post(url, json=payload, headers=headers, timeout=60)
+        print(f"HTTP Status: {response.status_code} | URL final: {response.url}")
+
+        if not response.ok:
+            raise RuntimeError(
+                f"HTTP {response.status_code} | URL final: {response.url} | Body: {response.text[:500]!r}"
+            )
+
+        result = extract_content(response)
         write_output(result)
 
         if "CAMBIOS REQUERIDOS" in result.upper():
@@ -106,7 +97,7 @@ def main():
         sys.exit(0)
 
     except Exception as e:
-        print(f"ERROR INESPERADO -> {e}", file=sys.stderr)
+        print(f"ERROR AUDITORIA -> {e}", file=sys.stderr)
         write_output(f"### Error en Auditoría Automática\n```\n{e}\n```")
         sys.exit(1)
 
