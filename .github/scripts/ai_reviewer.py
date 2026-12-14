@@ -8,8 +8,25 @@ def write_output(text):
         f.write(text)
 
 
+def get_fallback_models(api_key):
+    try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+        resp = requests.get(url, timeout=30)
+        if not resp.ok:
+            return []
+        found = []
+        for m in resp.json().get("models", []):
+            name = m.get("name", "").replace("models/", "")
+            methods = m.get("supportedGenerationMethods", [])
+            if "generateContent" in methods and "gemini" in name and "embedding" not in name:
+                found.append(name)
+        return found[:3]
+    except Exception:
+        return []
+
+
 def call_gemini_api(api_key, guidelines, pr_diff):
-    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    models = ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
     payload = {
         "systemInstruction": {
             "parts": [{"text": guidelines}]
@@ -33,21 +50,37 @@ def call_gemini_api(api_key, guidelines, pr_diff):
     }
 
     errors = []
-    for model in models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        response = requests.post(url, json=payload, timeout=60)
-        print(f"Modelo: {model} | HTTP Status: {response.status_code}")
+    tried = set()
 
-        if not response.ok:
-            errors.append(f"{model} -> HTTP {response.status_code}: {response.text[:400]}")
-            continue
+    def try_models(model_list):
+        for model in model_list:
+            if model in tried:
+                continue
+            tried.add(model)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+            response = requests.post(url, json=payload, timeout=60)
+            print(f"Modelo: {model} | HTTP Status: {response.status_code}")
 
-        data = response.json()
-        candidates = data.get("candidates", [])
-        if candidates and candidates[0].get("content", {}).get("parts"):
-            return candidates[0]["content"]["parts"][0]["text"].strip()
+            if not response.ok:
+                errors.append(f"{model} -> HTTP {response.status_code}: {response.text[:400]}")
+                continue
 
-        errors.append(f"{model} -> Respuesta sin contenido: {response.text[:400]}")
+            data = response.json()
+            candidates = data.get("candidates", [])
+            if candidates and candidates[0].get("content", {}).get("parts"):
+                return candidates[0]["content"]["parts"][0]["text"].strip()
+
+            errors.append(f"{model} -> Respuesta sin contenido: {response.text[:400]}")
+        return None
+
+    result = try_models(models)
+    if result:
+        return result
+
+    fallback_models = get_fallback_models(api_key)
+    result = try_models(fallback_models)
+    if result:
+        return result
 
     raise RuntimeError("\n".join(errors))
 
