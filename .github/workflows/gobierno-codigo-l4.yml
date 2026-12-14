@@ -33,7 +33,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git diff origin/${{ github.base_ref }}...HEAD -- "*.java" "*.feature" > pr_diff.txt
-          python scripts/ai_reviewer.py pr_diff.txt .github/LINEAMIENTOS_QA.md
+          python .github/scripts/ai_reviewer.py pr_diff.txt .github/LINEAMIENTOS_QA.md
 
       - name: Aprobar o Solicitar Cambios (Nivel L4 - Sin Merge Automático)
         env:
