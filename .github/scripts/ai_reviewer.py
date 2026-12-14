@@ -26,6 +26,7 @@ def main():
         payload = {
             "model": "openai/gpt-4o-mini",
             "temperature": 0.0,
+            "stream": False,
             "messages": [
                 {"role": "system", "content": guidelines},
                 {
@@ -46,7 +47,7 @@ def main():
         print(f"GitHub Models HTTP Status: {response.status_code}")
 
         if not response.ok or not response.text.strip():
-            detail = f"HTTP {response.status_code} | Body: {response.text!r}"
+            detail = f"HTTP {response.status_code} | Headers: {dict(response.headers)} | Body: {response.text!r}"
             print(f"ERROR API -> {detail}", file=sys.stderr)
             write_output(f"### Error en Auditoría Automática\nLa API de GitHub Models no devolvió un JSON válido.\n```\n{detail}\n```")
             sys.exit(1)
